@@ -1,24 +1,46 @@
-cmake_minimum_required(VERSION 3.14)
-project(bmf_example LANGUAGES CXX)
+cmake_minimum_required(VERSION 3.15)
+project(pydep_repro LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-include(FetchContent)
+# find pybind11 (via package or fallback to FetchContent)
+find_package(pybind11 QUIET)
+if(NOT pybind11_FOUND)
+  include(FetchContent)
+  FetchContent_Declare(pybind11
+    GIT_REPOSITORY https://github.com/pybind/pybind11.git
+    GIT_TAG        v2.11.1
+  )
+  FetchContent_MakeAvailable(pybind11)
+endif()
 
-FetchContent_Declare(
-  pybind11
-  GIT_REPOSITORY https://github.com/pybind/pybind11.git
-  GIT_TAG        master  # you can pin a release tag like v2.11.1
-)
-FetchContent_MakeAvailable(pybind11)
+# 1) Build a shared C++ library (libcommon)
+add_library(common SHARED src/common.cpp src/common.h)
+target_include_directories(common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+# on Windows we want the DLL name to be libcommon.dll (export symbols)
+set_target_properties(common PROPERTIES OUTPUT_NAME "common")
 
-# Create the python extension module (name must match PYBIND11_MODULE)
-pybind11_add_module(bmf_example
-    src/bindings.cpp
-    src/lib.cpp
-)
+# 2) Build the _hmp Python extension that links to libcommon
+pybind11_add_module(_hmp src/hmp_bindings.cpp)
+target_link_libraries(_hmp PRIVATE common)
+target_include_directories(_hmp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
-# (Optional) if lib.h is in src, pybind11_add_module will find it;
-# otherwise you can add include directories:
-target_include_directories(bmf_example PRIVATE ${CMAKE_SOURCE_DIR}/src)
+# 3) Build the _bmf Python extension that links against _hmp and libcommon
+#    Link to the target _hmp so the produced import lib is used (and dependency recorded).
+if (APPLE)
+    pybind11_add_module(_bmf src/bmf_bindings.cpp)
+    target_link_libraries(_bmf PRIVATE common)
+    set_target_properties(_bmf PROPERTIES LINK_FLAGS "-undefined dynamic_lookup")
+else()
+    pybind11_add_module(_bmf src/bmf_bindings.cpp)
+    target_link_libraries(_bmf PRIVATE _hmp common)
+endif()
+
+target_include_directories(_bmf PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+
+# installation targets (optional)
+install(TARGETS _hmp _bmf common
+  RUNTIME DESTINATION bin
+  LIBRARY DESTINATION lib
+  ARCHIVE DESTINATION lib)
